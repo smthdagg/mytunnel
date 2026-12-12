@@ -1,0 +1,21 @@
+[Unit]
+Description=MyTunnel Hysteria 2 server
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+LoadCredential=cert:/etc/mytunnel/fullchain.pem
+LoadCredential=key:/etc/mytunnel/privkey.pem
+LoadCredential=password:/etc/mytunnel/password
+ExecStart=/usr/local/bin/hy2 [::]:8443 %d/cert %d/key %d/password
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LimitNOFILE=4096
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

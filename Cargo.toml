@@ -1,0 +1,21 @@
+[package]
+name = "mytunnel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Rust Hysteria 2 server and experimental authenticated two-path UDP transport"
+repository = "https://github.com/smthdagg/mytunnel"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+bytes = "1.12.2"
+chacha20poly1305 = "0.10"
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+http = "1.6.0"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring"] }
+subtle = "2.6.1"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }

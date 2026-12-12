@@ -1,0 +1,14 @@
+mixed-port: 10809
+allow-lan: false
+proxies:
+  - name: MyTunnel
+    type: hysteria2
+    server: proxy.example.org
+    port: 8443
+    password: REPLACE_WITH_PRIVATE_PASSWORD
+    sni: proxy.example.org
+    alpn: [h3]
+    skip-cert-verify: false
+    udp: true
+rules:
+  - MATCH,MyTunnel

@@ -1,0 +1,12 @@
+/target/
+/docs/design.md
+/scripts/install.sh
+/scripts/live.py
+*.pem
+*.pass
+*.key
+*.crt
+*.env
+.env
+__pycache__/
+.DS_Store
