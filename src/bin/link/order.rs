@@ -21,7 +21,7 @@ impl Order {
     }
     pub fn pop(&mut self) -> Option<Vec<u8>> {
         let (&id, (t, _)) = self.queue.first_key_value()?;
-        if id != self.next && self.queue.len() < 64 && t.elapsed() < Duration::from_millis(25) {
+        if id != self.next && self.queue.len() < 512 && t.elapsed() < Duration::from_millis(150) {
             return None;
         }
         self.next = id.saturating_add(1);

@@ -7,10 +7,12 @@ MyTunnel is an independent Rust project inspired by the packet recovery and path
 | Binary | Use | Peer |
 | --- | --- | --- |
 | `hy2` | Authenticated HTTP/3 ingress for TCP and UDP proxy traffic | Hysteria 2 client |
-| `link` | Experimental two-path UDP tunnel with mTLS, selective XOR repairs, reordering and TCP fallback | Another MyTunnel link |
+| `link` | Experimental two-path UDP tunnel with mTLS, adaptive Cauchy repairs, reordering and TCP fallback | Another MyTunnel link |
+| `v1` | Hybrid UDP interoperability | Tsubasa v1 |
+| `tun` | [Linux TUN adapter](docs/tun.md) | Local tunnel |
 | `mytunnel` | Diagnostic UDP forwarder and local loss harness | Fixed upstream or local test pair |
 
-The public server follows the [Hysteria 2 wire specification](https://v2.hysteria.network/docs/developers/Protocol/). Standard clients use QUIC directly. Link enhancements require a paired deployment. This project has its own transport format and cannot exchange packets with Tsubasa v1. It contains no vendored Tsubasa implementation. Its MIT license covers original MyTunnel code. Upstream Tsubasa retains its [own license](https://github.com/AFK-in-RL/tsubasa/blob/main/LICENSE), and dependencies retain their respective licenses.
+The public server follows the [Hysteria 2 wire specification](https://v2.hysteria.network/docs/developers/Protocol/). Standard clients use QUIC directly. Link enhancements require a paired deployment. The separate v1 executable supports Tsubasa v1 hybrid UDP sessions. Link uses its own transport format and requires matching versions on both ends. It contains no vendored Tsubasa implementation. Its MIT license covers original MyTunnel code. Upstream Tsubasa retains its [own license](https://github.com/AFK-in-RL/tsubasa/blob/main/LICENSE), and dependencies retain their respective licenses.
 
 ## Build and verify
 
@@ -55,3 +57,7 @@ Mihomo was exercised against IPv4 and IPv6 endpoints with certificate verificati
 ## Scope
 
 This is an early release. The server supports one password, automatic QUIC congestion control and bounded UDP fragmentation. No port hopping, obfuscation extensions, bandwidth guarantees, per-user quotas, IP routing or TUN device are included. Apply host egress rules and monitoring before sharing access. See [the transport guide](docs/transport.md) for the independent link, its constraints and test methodology.
+
+## Interoperability and measurements
+
+Use `v1 client 127.0.0.1:18443 192.0.2.1:9443 /secure/password` opposite `v1 server 127.0.0.1:8443 0.0.0.0:9443 /secure/password`. Use identical random hex secrets of at least 24 characters. This adapter requires the hybrid exchange and handles one session at a time. It does not provide the upstream raw TCP carrier or optional outer wrapper. After building release binaries and the Go reference as in [benchmarks](docs/benchmark.md), run `python3 scripts/interop.py`. This checks UDP echoes in both directions, separately from the Link impairment benchmark.

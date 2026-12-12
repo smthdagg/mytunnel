@@ -14,9 +14,9 @@ Point the local UDP application at 127.0.0.1:18443. For a nested Hy2 connection 
 ## Data plane
 
 1. Mutual TLS 1.3 establishes identity and derives 64 bytes with exporter label `EXPORTER-MyTunnel-v1`. The client uses the first half to send and the server uses the second half. Each direction shares a monotonic nonce counter across its two UDP sockets. Each UDP record has a big-endian 64-bit counter followed by ChaCha20-Poly1305 ciphertext and tag. Nonces are four zero bytes followed by the counter. A 128-record replay window accepts limited reordering.
-2. Encrypted probe and acknowledgement messages carry a round number. Every 500 ms each peer samples both ports. The preferred healthy path minimizes smoothed RTT in milliseconds plus 1000 times the probe loss estimate. These are port pairs, which may share one physical route.
-3. Each payload carries an application sequence number. UDP frames are grouped in pairs with lengths and zero padding for XOR. At an estimated probe loss of 2% or more on the selected path, the sender transmits a repair frame after the second data frame, preferably over the other healthy path. One missing frame per complete group is recoverable. A trailing unpaired packet gets no repair. Probe loss is only an estimate of data loss.
-4. Receivers suppress duplicates and buffer gaps for about 25 ms or 64 queued messages. UDP payloads over 1350 bytes, or traffic without a healthy UDP path for three seconds, use two-byte length-prefixed records inside the TLS stream. Application payloads above 2048 bytes are dropped. TCP head-of-line blocking is possible. There is no retransmission of earlier lost UDP data when paths switch.
+2. Each port probes every 250 ms. The scheduler samples delivery and usable packet sizes and distributes traffic across healthy ports. Set MYTUNNEL_PACING=1 to enable pacing.
+3. Adaptive Cauchy groups use up to eight data and four proactive repair records. Incomplete groups flush after 8 ms. A missing record can trigger up to four rounds of additional repairs. An entirely missing final group may remain undetected.
+4. The reorder buffer releases gaps after 150 ms or 512 entries. Packets that exceed the measured UDP ceiling use TLS. The application limit is 2048 bytes. Both ends must run the new version.
 
 ## Validation
 

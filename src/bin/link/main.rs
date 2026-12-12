@@ -1,59 +1,25 @@
 // A single-peer link with two UDP paths and a mutually authenticated TLS control stream.
 use anyhow::{Context, Result, ensure};
-use std::{
-    net::SocketAddr,
-    time::{Duration, Instant},
-};
+use std::{net::SocketAddr, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UdpSocket,
     sync::mpsc,
 };
 mod crypto;
-use mytunnel::{MAX, Mode, fec};
+use mytunnel::{MAX, paths::Paths, recovery::Recovery};
 mod order;
 mod tls;
 struct Path {
     socket: UdpSocket,
     addr: Option<SocketAddr>,
-    last: Option<Instant>,
-    pending: Option<Instant>,
-    loss: f64,
-    rtt: f64,
-    round: u64,
 }
 impl Path {
-    fn healthy(&self) -> bool {
-        self.last
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
-    }
-    fn score(&self) -> f64 {
-        self.loss * 1000.0 + self.rtt
-    }
     async fn send(&self, tx: &mut crypto::Channel, data: &[u8]) -> Result<()> {
         if let Some(dst) = self.addr {
             self.socket.send_to(&tx.seal(data), dst).await?;
         }
         Ok(())
-    }
-    async fn probe(&mut self, tx: &mut crypto::Channel) -> Result<()> {
-        if self.pending.is_some() {
-            self.loss = self.loss * 0.8 + 0.2
-        }
-        self.round += 1;
-        self.pending = Some(Instant::now());
-        self.send(tx, &[&[1u8][..], &self.round.to_be_bytes()].concat())
-            .await
-    }
-    fn ack(&mut self, id: &[u8]) {
-        if id != self.round.to_be_bytes() {
-            return;
-        }
-        if let Some(t) = self.pending.take() {
-            self.last = Some(Instant::now());
-            self.rtt = 0.75 * self.rtt + 250.0 * t.elapsed().as_secs_f64();
-            self.loss *= 0.8;
-        }
     }
 }
 async fn path(server: bool, addr: SocketAddr) -> Result<Path> {
@@ -68,19 +34,14 @@ async fn path(server: bool, addr: SocketAddr) -> Result<Path> {
     Ok(Path {
         socket,
         addr: (!server).then_some(addr),
-        last: None,
-        pending: None,
-        loss: 0.0,
-        rtt: 0.0,
-        round: 0,
     })
 }
 struct Link {
     paths: [Path; 2],
     tx: crypto::Channel,
     rx: crypto::Channel,
-    codec: fec::Codec,
-    mode: Mode,
+    codec: Recovery,
+    scheduler: Paths,
     order: order::Order,
     seq: u64,
     server: bool,
@@ -95,13 +56,21 @@ impl Link {
             path.addr = Some(src)
         }
         match p.split_first() {
-            Some((1, id)) if id.len() == 8 => {
-                path.send(&mut self.tx, &[&[2][..], id].concat()).await?
+            Some((1, id)) if id.len() >= 8 => {
+                path.send(&mut self.tx, &[&[2][..], &id[..8]].concat())
+                    .await?
             }
-            Some((2, id)) => path.ack(id),
-            Some((3, frame)) => {
-                for payload in self.codec.process(frame, self.mode, self.server) {
-                    self.order.push(payload)
+            Some((2, id)) if id.len() == 8 => {
+                self.scheduler.ack(i, u64::from_be_bytes(id.try_into()?))
+            }
+            Some((4, b)) if b.len() >= 2 => {
+                let len = u16::from_be_bytes([b[0], b[1]]) as usize;
+                if let Some(frame) = b.get(2..2 + len) {
+                    let out = self.codec.receive(frame);
+                    for payload in out.packets {
+                        self.order.push(payload)
+                    }
+                    self.emit(out.frames).await?;
                 }
             }
             _ => {}
@@ -115,32 +84,47 @@ impl Link {
     ) -> Result<()> {
         let packet = [&self.seq.to_be_bytes()[..], data].concat();
         self.seq += 1;
-        let best = (0..2)
-            .filter(|&i| self.paths[i].healthy())
-            .min_by(|&a, &b| self.paths[a].score().total_cmp(&self.paths[b].score()));
-        let Some(i) = best.filter(|_| data.len() <= 1350) else {
+        if self.scheduler.mtu() < packet.len() + 39 {
             w.write_u16(packet.len() as u16).await?;
             w.write_all(&packet).await?;
             w.flush().await?;
             return Ok(());
-        };
-        for (index, p) in self
-            .codec
-            .process(&packet, self.mode, !self.server)
-            .into_iter()
-            .enumerate()
-        {
-            if index > 0 && self.paths[i].loss < 0.02 {
-                continue;
-            }
-            let j = if index > 0 && self.paths[1 - i].healthy() {
-                1 - i
+        }
+        let frames = self.codec.push(&packet, self.scheduler.loss());
+        self.emit(frames).await
+    }
+    async fn emit(&mut self, frames: Vec<Vec<u8>>) -> Result<()> {
+        let mut last = None;
+        for frame in frames {
+            let size = frame.len() + 27;
+            let avoid = if Recovery::is_repair(&frame) {
+                last
             } else {
-                i
+                None
             };
-            self.paths[j]
-                .send(&mut self.tx, &[&[3u8][..], &p].concat())
-                .await?;
+            let Some(i) = self.scheduler.pick(size, avoid) else {
+                continue;
+            };
+            let mut msg = vec![4];
+            msg.extend_from_slice(&(frame.len() as u16).to_be_bytes());
+            msg.extend(frame);
+            msg.resize(self.scheduler.wire_size(i, size) - 24, 0);
+            let delay = self.scheduler.delay(i);
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await
+            }
+            self.paths[i].send(&mut self.tx, &msg).await?;
+            last = Some(i);
+        }
+        Ok(())
+    }
+    async fn probe(&mut self) -> Result<()> {
+        for (i, path) in self.paths.iter().enumerate() {
+            let (id, len) = self.scheduler.probe(i);
+            let mut msg = vec![1];
+            msg.extend(id.to_be_bytes());
+            msg.resize(len - 24, 0);
+            path.send(&mut self.tx, &msg).await?;
         }
         Ok(())
     }
@@ -164,15 +148,15 @@ async fn run(
     let (tx, mut rx) = mpsc::channel(32);
     let read = reader(r, tx);
     tokio::pin!(read);
-    let mut tick = tokio::time::interval(Duration::from_millis(500));
-    let mut flush = tokio::time::interval(Duration::from_millis(10));
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut flush = tokio::time::interval(Duration::from_millis(5));
     let (mut a, mut b, mut buf) = ([0; MAX], [0; MAX], [0; MAX + 1]);
     loop {
         tokio::select! {
         result=&mut read=>return result,
         Some(p)=rx.recv()=>link.order.push(p),
-        _=tick.tick()=>for path in &mut link.paths{path.probe(&mut link.tx).await?},
-        _=flush.tick()=>{},
+        _=tick.tick()=>link.probe().await?,
+        _=flush.tick()=>{let frames=link.codec.tick();link.emit(frames).await?;},
         result=link.paths[0].socket.recv_from(&mut a)=>{let(n,src)=result?;link.receive(0,src,&a[..n]).await?;},
         result=link.paths[1].socket.recv_from(&mut b)=>{let(n,src)=result?;link.receive(1,src,&b[..n]).await?;},
         result=app.recv_from(&mut buf)=>{
@@ -209,7 +193,13 @@ async fn main() -> Result<()> {
     );
     let paths = [path(server, addr).await?, path(server, second).await?];
     let socket = UdpSocket::bind(if server {
-        SocketAddr::new(app.ip(), 0)
+        {
+            let local = std::env::var("MYTUNNEL_APP_BIND")
+                .unwrap_or_else(|_| SocketAddr::new(app.ip(), 0).to_string())
+                .parse::<SocketAddr>()?;
+            ensure!(local.ip().is_loopback());
+            local
+        }
     } else {
         app
     })
@@ -217,15 +207,17 @@ async fn main() -> Result<()> {
     let (tls, keys) = tls::handshake(server, addr, &args[4..]).await?;
     let (a, b) = keys.split_at(32);
     let (tx, rx) = if server { (b, a) } else { (a, b) };
-    let link = Link {
+    let mut link = Link {
         paths,
         tx: crypto::Channel::new(tx),
         rx: crypto::Channel::new(rx),
-        mode: if server { Mode::Server } else { Mode::Client },
         codec: Default::default(),
+        scheduler: Paths::new(2),
         order: Default::default(),
         seq: 0,
         server,
     };
+    link.scheduler
+        .set_pacing(std::env::var("MYTUNNEL_PACING").as_deref() == Ok("1"));
     run(link, tls, socket, server.then_some(app)).await
 }
